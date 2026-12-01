@@ -1,5 +1,5 @@
 import { Mobilecli } from "./mobilecli";
-import { ActionableError, Button, FoldPosture, ForegroundApp, InstalledApp, Orientation, Robot, ScreenElement, ScreenSize, ScreenshotOptions, SwipeDirection } from "./robot";
+import { ActionableError, Button, FoldPosture, ForegroundApp, GesturePoint, InstalledApp, LaunchAppOptions, Orientation, Robot, ScreenElement, ScreenSize, ScreenshotOptions, SwipeDirection } from "./robot";
 
 interface InstalledAppsResponse {
 	status: "ok",
@@ -105,6 +105,15 @@ const flattenUIElement = (element: UIElementResponse): ScreenElement[] => {
 	return [screenElement, ...element.children.flatMap(child => flattenUIElement(child))];
 };
 
+// mobilecli rejects fractional coordinates ("x and y must be integers")
+const formatGesturePoint = (point: GesturePoint): string => {
+	if ("ref" in point) {
+		return point.ref;
+	}
+
+	return `${Math.round(point.x)},${Math.round(point.y)}`;
+};
+
 export class MobileDevice implements Robot {
 
 	private mobilecli: Mobilecli;
@@ -198,6 +207,11 @@ export class MobileDevice implements Robot {
 			fullArgs.push("--quality", `${options.quality}`);
 		}
 
+		if (options?.clip !== undefined) {
+			const { x, y, width, height } = options.clip;
+			fullArgs.push("--clip", `${Math.round(x)},${Math.round(y)},${Math.round(width)},${Math.round(height)}`);
+		}
+
 		if (options?.maxSize !== undefined) {
 			fullArgs.push("--max-size", `${options.maxSize}`);
 		}
@@ -231,10 +245,18 @@ export class MobileDevice implements Robot {
 		return app;
 	}
 
-	public async launchApp(packageName: string, locale?: string): Promise<void> {
+	public async launchApp(packageName: string, options: LaunchAppOptions = {}): Promise<void> {
 		const args = ["apps", "launch", packageName];
-		if (locale) {
-			args.push("--locale", locale);
+		if (options.locale) {
+			args.push("--locale", options.locale);
+		}
+
+		for (const argument of options.arguments ?? []) {
+			args.push(`--arg=${argument}`);
+		}
+
+		for (const [key, value] of Object.entries(options.environment ?? {})) {
+			args.push("--env", `${key}=${value}`);
 		}
 
 		this.runCommand(args);
@@ -278,21 +300,21 @@ export class MobileDevice implements Robot {
 	}
 
 	public async doubleTap(x: number, y: number): Promise<void> {
-		// TODO: should move into mobilecli itself as "io doubletap"
-		await this.tap(x, y);
-		await this.tap(x, y);
+		// parse the response, older mobilecli versions print help and exit 0 on unknown commands
+		this.runJsonCommand<unknown>(["io", "doubletap", `${Math.round(x)},${Math.round(y)}`]);
 	}
 
 	public async doubleTapByRef(ref: string): Promise<void> {
-		// resolve the ref once: two "io tap @ref" calls would each dump the ui again and miss the double-tap window
-		const elements = await this.getElementsOnScreen();
-		const element = elements.find(candidate => candidate.ref === ref);
-		if (!element) {
-			throw new ActionableError(`Element ${ref} was not found on the current screen. Call mobile_list_elements_on_screen again to get fresh refs`);
+		this.runJsonCommand<unknown>(["io", "doubletap", ref]);
+	}
+
+	public async drag(from: GesturePoint, to: GesturePoint, hold?: number): Promise<void> {
+		const args = ["io", "drag", `${formatGesturePoint(from)},${formatGesturePoint(to)}`];
+		if (hold) {
+			args.push("--hold", `${Math.round(hold)}`);
 		}
 
-		const { x, y, width, height } = element.rect;
-		await this.doubleTap(x + width / 2, y + height / 2);
+		this.runJsonCommand<unknown>(args);
 	}
 
 	public async longPress(x: number, y: number, duration: number): Promise<void> {
