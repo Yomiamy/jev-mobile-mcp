@@ -155,6 +155,56 @@ test.describe("MobileDevice", () => {
 		});
 	});
 
+	test.describe("getRawUIHierarchy", () => {
+		function mockRawDump(rawData: unknown) {
+			return createMockMobileDevice(JSON.stringify({ status: "ok", data: { rawData } }));
+		}
+
+		test("should preserve Android device server JSON and iOS objects", async () => {
+			const android = { hierarchy: [{ text: "007", enabled: true }] };
+			const ios = { type: "XCUIElementTypeApplication", children: [] };
+			await expect(mockRawDump(JSON.stringify(android)).device.getRawUIHierarchy()).resolves.toEqual(android);
+			await expect(mockRawDump(ios).device.getRawUIHierarchy()).resolves.toEqual(ios);
+		});
+
+		test("should keep the full UiAutomator tree without the adb status line", async () => {
+			const xml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+				'<hierarchy rotation="0"><node text="" bounds="[0,0][50,80]">' +
+				'<node text=" 007 " /><node text="A &amp; B" resource-id="app:id/name" />' +
+				"</node></hierarchy>UI hierchary dumped to: /dev/tty\n";
+			const { device, calls } = mockRawDump(xml);
+
+			await expect(device.getRawUIHierarchy()).resolves.toEqual({
+				rotation: "0",
+				hierarchy: [{
+					text: "", bounds: "[0,0][50,80]",
+					children: [{ text: " 007 " }, { "text": "A & B", "resource-id": "app:id/name" }],
+				}],
+			});
+			expect(calls[0]).toEqual(["dump", "ui", "--format", "raw", "--full", "--device", "test-device"]);
+		});
+
+		test("should keep a single XML child in an array without a status line", async () => {
+			const { device } = mockRawDump('  <hierarchy><node index="0"><node text="false" /></node></hierarchy>');
+			await expect(device.getRawUIHierarchy()).resolves.toEqual({
+				hierarchy: [{ index: "0", children: [{ text: "false" }] }],
+			});
+		});
+
+		test("should decode numeric character references in XML attributes", async () => {
+			const { device } = mockRawDump('<hierarchy><node text="first&#10;second &#x41; &amp;#10;" /></hierarchy>');
+			await expect(device.getRawUIHierarchy()).resolves.toEqual({
+				hierarchy: [{ text: "first\nsecond A &#10;" }],
+			});
+		});
+
+		test("should reject malformed or unrelated XML", async () => {
+			for (const xml of ["<hierarchy><node></hierarchy>", "<error />"]) {
+				await expect(mockRawDump(xml).device.getRawUIHierarchy()).rejects.toThrow(ActionableError);
+			}
+		});
+	});
+
 	test.describe("element state", () => {
 
 		test("getElementsOnScreen should keep ref, selected, checked and enabled from dump ui", async () => {
@@ -301,7 +351,14 @@ test.describe("MobileDevice", () => {
 			const { device, calls } = createMockMobileDevice("");
 			await device.setLocation(37.7749, -122.4194);
 
-			expect(calls[0]).toEqual(["device", "location", "set", "37.7749,-122.4194", "--device", "test-device"]);
+			expect(calls[0]).toEqual(["device", "location", "set", "--device", "test-device", "--", "37.7749,-122.4194"]);
+		});
+
+		test("setLocation should not let a negative latitude be parsed as a flag", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.setLocation(-33.8688, 151.2093);
+
+			expect(calls[0]).toEqual(["device", "location", "set", "--device", "test-device", "--", "-33.8688,151.2093"]);
 		});
 
 		test("clearLocation should call mobilecli device location clear", async () => {
@@ -309,6 +366,47 @@ test.describe("MobileDevice", () => {
 			await device.clearLocation();
 
 			expect(calls[0]).toEqual(["device", "location", "clear", "--device", "test-device"]);
+		});
+	});
+
+	test.describe("sendKeys", () => {
+
+		test("sendKeys should call mobilecli io text with the text after --", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.sendKeys("hello");
+
+			expect(calls[0]).toEqual(["io", "text", "--device", "test-device", "--", "hello"]);
+		});
+
+		test("sendKeys should not let text that starts with a dash be parsed as a flag", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.sendKeys("- buy milk");
+
+			expect(calls[0]).toEqual(["io", "text", "--device", "test-device", "--", "- buy milk"]);
+		});
+	});
+
+	test.describe("fillText", () => {
+
+		test("fillText should call mobilecli io fill with the text", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.fillText("hello");
+
+			expect(calls[0]).toEqual(["io", "fill", "--device", "test-device", "--", "hello"]);
+		});
+
+		test("fillText with an empty string should pass it through to clear the field", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.fillText("");
+
+			expect(calls[0]).toEqual(["io", "fill", "--device", "test-device", "--", ""]);
+		});
+
+		test("fillText should pass option-like text after -- so mobilecli does not parse it as a flag", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.fillText("--help");
+
+			expect(calls[0]).toEqual(["io", "fill", "--device", "test-device", "--", "--help"]);
 		});
 	});
 
@@ -326,7 +424,14 @@ test.describe("MobileDevice", () => {
 			const { device, calls } = createMockMobileDevice("");
 			await device.setClipboard("hello");
 
-			expect(calls[0]).toEqual(["io", "clipboard", "set", "hello", "--device", "test-device"]);
+			expect(calls[0]).toEqual(["io", "clipboard", "set", "--device", "test-device", "--", "hello"]);
+		});
+
+		test("setClipboard should pass text that starts with a dash after --", async () => {
+			const { device, calls } = createMockMobileDevice("");
+			await device.setClipboard("-5");
+
+			expect(calls[0]).toEqual(["io", "clipboard", "set", "--device", "test-device", "--", "-5"]);
 		});
 	});
 

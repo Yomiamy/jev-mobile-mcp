@@ -75,6 +75,10 @@ interface ActiveRecording {
 	moveError?: string;
 }
 
+// a package that wraps this server sets these to install and report itself under its own name
+export const getServerName = (): string => process.env.MOBILEMCP_SERVER_NAME || "mobile-mcp";
+export const getPackageName = (): string => process.env.MOBILEMCP_PACKAGE_NAME || "@mobilenext/mobile-mcp";
+
 export const getAgentVersion = (): string => {
 	const json = require("../package.json");
 	return json.version;
@@ -153,7 +157,7 @@ const describeGesturePoint = (point: GesturePoint): string => {
 export const createMcpServer = (): McpServer => {
 
 	const server = new McpServer({
-		name: "mobile-mcp",
+		name: getServerName(),
 		version: getAgentVersion(),
 	}, {
 		instructions: SERVER_INSTRUCTIONS,
@@ -1036,6 +1040,26 @@ export const createMcpServer = (): McpServer => {
 	);
 
 	tool(
+		"mobile_fill_text",
+		"Fill Text",
+		"Replace the text of the focused text field. Pass an empty string to clear the field. Tap the field first so it has focus. Use mobile_type_keys instead to add text at the cursor.",
+		{
+			device: z.string().describe("The device identifier to use. Use mobile_list_available_devices to find which devices are available to you."),
+			text: z.string().describe("The new text for the focused field. Use an empty string to clear it."),
+		},
+		{ readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+		async ({ device, text }) => {
+			const robot = getRobotFromDevice(device);
+			if (!robot.fillText) {
+				throw new ActionableError("Filling text is not supported in legacy robot mode");
+			}
+
+			await robot.fillText(text);
+			return text === "" ? "Cleared the focused text field" : `Replaced the focused field's text with: ${text}`;
+		}
+	);
+
+	tool(
 		"mobile_save_screenshot",
 		"Save Screenshot",
 		"Save a screenshot of the mobile device to a file",
@@ -1165,7 +1189,7 @@ export const createMcpServer = (): McpServer => {
 		{
 			device: z.string().describe("The device identifier to use. Use mobile_list_available_devices to find which devices are available to you."),
 			posture: z.enum(["folded", "half-open", "open"]).optional().describe("The desired hinge posture: folded (0 degrees), half-open (90 degrees) or open (180 degrees)"),
-			angle: z.number().min(0).max(180).optional().describe("The desired hinge angle in degrees, between 0 (folded) and 180 (open). iOS only, e.g. iPhone Duo. Use instead of posture."),
+			angle: z.number().min(0).max(180).optional().describe("The desired hinge angle in degrees, between 0 (folded) and 180 (open). Use instead of posture for any other angle, e.g. 120."),
 		},
 		{ readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		async ({ device, posture, angle }) => {

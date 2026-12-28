@@ -1,6 +1,8 @@
 import { Mobilecli } from "./mobilecli";
 import { ActionableError, Button, FoldPosture, ForegroundApp, GesturePoint, InstalledApp, LaunchAppOptions, Orientation, Robot, ScreenElement, ScreenSize, ScreenshotOptions, SwipeDirection } from "./robot";
 
+import { XMLParser } from "fast-xml-parser";
+
 interface InstalledAppsResponse {
 	status: "ok",
 	data: Array<{
@@ -114,6 +116,34 @@ const formatGesturePoint = (point: GesturePoint): string => {
 	return `${Math.round(point.x)},${Math.round(point.y)}`;
 };
 
+// When the Android device server is unavailable, mobilecli falls back to
+// UiAutomator. Keep its native attributes and the device server's array shape.
+const parseUiAutomatorHierarchy = (rawData: string): unknown => {
+	// Some Android versions append a status line directly after the closing tag.
+	const xml = rawData.replace(/<\/hierarchy>\s*UI hier(?:chary|archy) dumped to: .*\s*$/, "</hierarchy>");
+	const parser = new XMLParser({
+		ignoreDeclaration: true,
+		ignoreAttributes: false,
+		attributeNamePrefix: "",
+		trimValues: false,
+		// Android writes a newline inside an attribute as &#10;
+		htmlEntities: true,
+		updateTag: name => name === "node" ? "children" : name,
+		isArray: name => name === "children",
+	});
+
+	try {
+		const { children, ...attributes } = parser.parse(xml, true).hierarchy;
+		if (Array.isArray(children)) {
+			return { hierarchy: children, ...attributes };
+		}
+	} catch {
+		// Parser errors can include text from the screen.
+	}
+
+	throw new ActionableError("Could not read the Android UiAutomator hierarchy. Retry the screen dump");
+};
+
 export class MobileDevice implements Robot {
 
 	private mobilecli: Mobilecli;
@@ -125,6 +155,11 @@ export class MobileDevice implements Robot {
 	private runCommand(args: string[]): string {
 		const fullArgs = [...args, "--device", this.deviceId];
 		return this.mobilecli.executeCommand(fullArgs);
+	}
+
+	// user text goes after "--" so values like "-5" or "- item" are not parsed as mobilecli flags
+	private runCommandWithText(args: string[], text: string): string {
+		return this.mobilecli.executeCommand([...args, "--device", this.deviceId, "--", text]);
 	}
 
 	private runJsonCommand<T>(args: string[]): T {
@@ -283,7 +318,12 @@ export class MobileDevice implements Robot {
 	}
 
 	public async sendKeys(text: string): Promise<void> {
-		this.runCommand(["io", "text", text]);
+		this.runCommandWithText(["io", "text"], text);
+	}
+
+	public async fillText(text: string): Promise<void> {
+		// "--" keeps text such as "--help" from being parsed as a mobilecli option
+		this.mobilecli.executeCommand(["io", "fill", "--device", this.deviceId, "--", text]);
 	}
 
 	public async pressButton(button: Button): Promise<void> {
@@ -345,9 +385,9 @@ export class MobileDevice implements Robot {
 			throw new ActionableError("No raw UI hierarchy was returned for this device. Its screen may be off or locked, or the installed mobilecli version may not support raw UI dumps");
 		}
 
-		// mobilecli returns android rawData as a json string, ios as an object
+		// iOS returns an object. Android returns a JSON or XML string.
 		if (typeof rawData === "string") {
-			return JSON.parse(rawData);
+			return rawData.trimStart().startsWith("<") ? parseUiAutomatorHierarchy(rawData) : JSON.parse(rawData);
 		}
 
 		return rawData;
@@ -368,7 +408,8 @@ export class MobileDevice implements Robot {
 	}
 
 	public async setLocation(latitude: number, longitude: number): Promise<void> {
-		this.runCommand(["device", "location", "set", `${latitude},${longitude}`]);
+		// a latitude south of the equator starts with "-", so it goes after "--" like user text
+		this.runCommandWithText(["device", "location", "set"], `${latitude},${longitude}`);
 	}
 
 	public async clearLocation(): Promise<void> {
@@ -381,7 +422,7 @@ export class MobileDevice implements Robot {
 	}
 
 	public async setClipboard(text: string): Promise<void> {
-		this.runCommand(["io", "clipboard", "set", text]);
+		this.runCommandWithText(["io", "clipboard", "set"], text);
 	}
 
 	public getLogs(limit: number, filters: string[], timeoutMs: number): Promise<string> {
